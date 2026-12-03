@@ -13,9 +13,10 @@ ways without buffering them. No runtime dependencies, about 2,700 lines.
 ![demo: weir balances two backends, refuses a smuggling attempt, and keeps serving when one backend dies](docs/demo.gif)
 
 ```bash
-npm install -g github:servanklc93-cmd/weir
-weir -l 8080 -b 127.0.0.1:3001 -b 127.0.0.1:3002 --health /healthz
+npx github:servanklc93-cmd/weir -l 8080 -b 127.0.0.1:3001 -b 127.0.0.1:3002 --health /healthz
 ```
+
+Or clone it, `npm install`, and run `node dist/cli.js`. Node 20 or newer.
 
 ## The parser, and why it's strict
 
