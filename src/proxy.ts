@@ -7,6 +7,7 @@ import { Group, Router, stripPrefix } from "./group.js";
 import { endToEnd, get, serializeHead, without } from "./http/headers.js";
 import { DEFAULT_LIMITS, ParseError, RequestParser, type Header, type Limits, type RequestHead, type ResponseHead } from "./http/parser.js";
 import { Metrics } from "./metrics.js";
+import { RateLimiter, type RateConfig } from "./ratelimit.js";
 import { Pool, type UpstreamConn } from "./upstream.js";
 
 export interface ProxyOptions {
@@ -28,6 +29,8 @@ export interface ProxyOptions {
   maxIdlePerBackend: number;
   /** append to X-Forwarded-For from clients instead of replacing it */
   trustForwarded: boolean;
+  /** per client address; over the limit gets 429 */
+  rateLimit?: RateConfig;
   /** called once per request */
   onLog?: (entry: LogEntry) => void;
 }
@@ -63,11 +66,13 @@ export class Proxy {
   groups: Map<string, Group>;
   private clients = new Set<ClientConn>();
   closing = false;
+  limiter: RateLimiter | null;
 
   constructor(router: Router, groups: Map<string, Group>, opts: Partial<ProxyOptions> = {}) {
     this.opts = { ...DEFAULTS, ...opts, timeouts: { ...DEFAULTS.timeouts, ...opts.timeouts } };
     this.router = router;
     this.groups = groups;
+    this.limiter = this.opts.rateLimit ? new RateLimiter(this.opts.rateLimit) : null;
     this.pool = new Pool({
       connectTimeout: this.opts.timeouts.connect,
       idleTimeout: this.opts.timeouts.upstreamIdle,
@@ -185,6 +190,11 @@ class ClientConn {
   private head(h: RequestHead) {
     this.clearHeadTimer();
     if (h.method === "CONNECT") return this.reply(405);
+    const limiter = this.proxy.limiter;
+    if (limiter) {
+      const wait = limiter.check(this.ip);
+      if (wait > 0) return this.reply(429, [["Retry-After", String(Math.ceil(wait / 1000))]]);
+    }
     let target = h.target;
     let headers = h.headers;
     if (target[0] !== "/") {
