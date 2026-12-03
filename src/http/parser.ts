@@ -65,6 +65,7 @@ export interface Handler<H> {
 }
 
 const MAX_SAFE = Number.MAX_SAFE_INTEGER;
+const FRAMING_FIELDS = new Set(["content-length", "transfer-encoding"]);
 
 type State =
   | "start"
@@ -204,7 +205,12 @@ abstract class Parser<H> {
           }
           const into = this.state === "headers" ? this.headers : this.trailers;
           if (into.length >= this.limits.maxHeaders) throw new ParseError(this.bad === 400 ? 431 : this.bad, "too many header fields");
-          into.push(parseField(line, this.bad));
+          const field = parseField(line, this.bad);
+          if (into === this.trailers && FRAMING_FIELDS.has(field[0].toLowerCase())) {
+            // a length in the trailers is what a smuggler would put there
+            throw new ParseError(this.bad, `${field[0]} in trailers`);
+          }
+          into.push(field);
           break;
         }
         case "length": {
@@ -333,27 +339,25 @@ function parseChunkSize(line: Buffer, bad: number): number {
   return size;
 }
 
-// chunk-ext = *( BWS ";" BWS ext-name [ BWS "=" BWS ( token / quoted-string ) ] )
+// chunk-ext = *( ";" ext-name [ "=" ( token / quoted-string ) ] )
+//
+// RFC 9112 also allows "bad whitespace" around ";" and "=", which senders
+// must not produce. llhttp refuses it, and so does weir: a server that
+// reads a chunk-size line differently from the proxy is the start of a
+// smuggling attack.
 function checkChunkExt(line: Buffer, i: number, bad: number) {
   const n = line.length;
-  const ws = () => {
-    while (i < n && (line[i] === 0x20 || line[i] === 0x09)) i++;
-  };
   const token = () => {
     const s = i;
     while (i < n && TCHAR[line[i]]) i++;
     if (i === s) throw new ParseError(bad, "invalid chunk extension");
   };
   while (i < n) {
-    ws();
     if (line[i] !== 0x3b) throw new ParseError(bad, "invalid chunk extension");
     i++;
-    ws();
     token();
-    ws();
     if (i < n && line[i] === 0x3d) {
       i++;
-      ws();
       if (line[i] === 0x22) {
         i++;
         for (;;) {

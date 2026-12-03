@@ -76,7 +76,7 @@ describe("requests", () => {
   it("decodes chunked bodies with extensions and trailers", () => {
     const raw =
       "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n" +
-      "5;a=b;c=\"d;e\"\r\nhello\r\n6 ; x\r\n world\r\n0\r\nX-Sum: 1\r\n\r\n";
+      "5;a=b;c=\"d;e\"\r\nhello\r\n6;x\r\n world\r\n0\r\nX-Sum: 1\r\n\r\n";
     for (const n of [0, 1, 4]) {
       const r = parseRequests(raw, n);
       expect(r.error).toBeNull();
@@ -168,6 +168,10 @@ describe("requests that could be read two ways are refused", () => {
     bad(pre + "5;\r\nhello\r\n0\r\n\r\n");
     bad(pre + "5;a=\"x\r\n");
     bad(pre + "5 a\r\n");
+    bad(pre + "5 ;a\r\nhello\r\n0\r\n\r\n");
+    bad(pre + "5;a = b\r\nhello\r\n0\r\n\r\n");
+    bad(pre + "5\r\nhello\r\n0\r\nContent-Length: 10\r\n\r\n");
+    bad(pre + "5\r\nhello\r\n0\r\nTransfer-Encoding: chunked\r\n\r\n");
   });
 
   it("malformed request lines", () => {
