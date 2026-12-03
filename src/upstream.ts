@@ -19,6 +19,8 @@ export interface ResponseListener extends Handler<ResponseHead> {
 export class UpstreamConn {
   readonly parser: ResponseParser;
   listener: ResponseListener | null = null;
+  /** where responses go; its writes are batched per read from the backend */
+  peer: net.Socket | null = null;
   /** requests this connection has carried */
   uses = 0;
   bytesSeen = 0;
@@ -44,7 +46,10 @@ export class UpstreamConn {
         this.destroy();
         return;
       }
+      const peer = this.peer;
+      peer?.cork();
       this.parser.execute(d);
+      peer?.uncork();
     });
     socket.on("end", () => {
       this.parser.eof();
@@ -77,6 +82,7 @@ export class UpstreamConn {
 
   idle(timeout: number) {
     this.listener = null;
+    this.peer = null;
     this.clearIdle();
     this.idleTimer = setTimeout(() => this.destroy(), timeout);
     this.idleTimer.unref();

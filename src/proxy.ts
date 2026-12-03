@@ -200,7 +200,11 @@ class ClientConn {
     if (!this.ex && !this.headTimer) {
       this.headTimer = setTimeout(() => this.reply(408), this.proxy.opts.timeouts.clientHeader);
     }
+    // batch what one read from the client turns into upstream writes
+    const up = this.ex?.upstream;
+    up?.cork();
     this.parser.execute(d);
+    up?.uncork();
     // the request is in; hold anything pipelined behind it until its response is done
     if (this.parser.paused) this.socket.pause();
   }
@@ -311,6 +315,10 @@ class Exchange {
   private resp: ResponseHead | null = null;
   responseStarted = false;
   private mode: Mode = "none";
+
+  get upstream(): net.Socket | null {
+    return this.conn && !this.done ? this.conn.socket : null;
+  }
   private keepClient = false;
   private done = false;
   private status = 0;
@@ -390,6 +398,7 @@ class Exchange {
       },
       this.head.method,
     );
+    conn.peer = this.client.socket;
     const sock = conn.socket;
     sock.cork();
     sock.write(this.headFor(conn.backend));
