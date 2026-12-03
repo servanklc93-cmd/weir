@@ -1,6 +1,7 @@
 // The reverse proxy: client connections in, upstream connections out.
 
 import net from "node:net";
+import tls from "node:tls";
 import { STATUS_CODES } from "node:http";
 import type { Backend } from "./backend.js";
 import { Group, Router, stripPrefix } from "./group.js";
@@ -59,6 +60,7 @@ const IDEMPOTENT = new Set(["GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"])
 
 export class Proxy {
   readonly server: net.Server;
+  private tlsServer: tls.Server | null = null;
   readonly pool: Pool;
   readonly metrics = new Metrics();
   readonly opts: ProxyOptions;
@@ -81,12 +83,12 @@ export class Proxy {
     this.server = net.createServer({ noDelay: true }, (socket) => this.accept(socket));
   }
 
-  accept(socket: net.Socket) {
+  accept(socket: net.Socket, secure = false) {
     if (this.closing) {
       socket.destroy();
       return;
     }
-    const c = new ClientConn(this, socket);
+    const c = new ClientConn(this, socket, secure);
     this.clients.add(c);
     socket.on("close", () => this.clients.delete(c));
   }
@@ -100,6 +102,25 @@ export class Proxy {
         resolve((this.server.address() as net.AddressInfo).port);
       });
     });
+  }
+
+  /** Terminate TLS on another port; requests are handled the same way. */
+  listenTls(port: number, host: string, creds: { cert: string | Buffer; key: string | Buffer }): Promise<number> {
+    const server = tls.createServer({ ...creds, ALPNProtocols: ["http/1.1"] }, (socket) => this.accept(socket, true));
+    server.on("tlsClientError", () => {});
+    this.tlsServer = server;
+    return new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(port, host, () => {
+        server.off("error", reject);
+        resolve((server.address() as net.AddressInfo).port);
+      });
+    });
+  }
+
+  /** every backend of every group, for status pages */
+  *backends() {
+    for (const g of this.groups.values()) for (const b of g.backends) yield { group: g.name, backend: b };
   }
 
   /** Swap in new routes and groups. Requests already running finish where they are. */
@@ -124,6 +145,7 @@ export class Proxy {
     this.closing = true;
     for (const g of this.groups.values()) g.checker?.stop();
     const stopped = new Promise<void>((r) => this.server.close(() => r()));
+    this.tlsServer?.close();
     for (const c of this.clients) c.shutdown();
     const deadline = Date.now() + graceMs;
     while (this.clients.size && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
@@ -145,6 +167,7 @@ class ClientConn {
   constructor(
     readonly proxy: Proxy,
     readonly socket: net.Socket,
+    readonly secure: boolean,
   ) {
     this.ip = (socket.remoteAddress ?? "").replace(/^::ffff:/, "");
     this.parser = new RequestParser(
@@ -313,7 +336,7 @@ class Exchange {
     headers = without(headers, ["x-forwarded-for", "x-forwarded-proto", "x-forwarded-host"]);
     const ip = this.client.ip;
     headers.push(["X-Forwarded-For", opts.trustForwarded && prior ? `${prior}, ${ip}` : ip]);
-    headers.push(["X-Forwarded-Proto", "http"]);
+    headers.push(["X-Forwarded-Proto", this.client.secure ? "https" : "http"]);
     const host = get(h.headers, "host");
     if (host) headers.push(["X-Forwarded-Host", host]);
     if (h.framing.kind === "chunked") headers.push(["Transfer-Encoding", "chunked"]);
