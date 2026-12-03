@@ -2,6 +2,7 @@
 
 import { Backend, type BackendSpec } from "./backend.js";
 import { createBalancer, type Algorithm, type Balancer } from "./balance.js";
+import { ACTIVE_DEFAULTS, ActiveChecker, OutlierDetector, PASSIVE_DEFAULTS, type ActiveConfig, type PassiveConfig } from "./health.js";
 import { cookie, get } from "./http/headers.js";
 import type { RequestHead } from "./http/parser.js";
 
@@ -13,6 +14,10 @@ export interface GroupConfig {
   hash?: string;
   /** extra attempts on another backend when one can't be reached */
   retries?: number;
+  /** active health checks; off unless given */
+  health?: Partial<ActiveConfig>;
+  /** passive outlier detection; on unless false */
+  outlier?: Partial<PassiveConfig> | false;
 }
 
 export class Group {
@@ -21,6 +26,8 @@ export class Group {
   balancer: Balancer;
   readonly algorithm: Algorithm;
   readonly retries: number;
+  readonly checker: ActiveChecker | null;
+  readonly outlier: OutlierDetector | null;
   private readonly keyOf: (head: RequestHead, ip: string) => string;
 
   constructor(cfg: GroupConfig, reuse: Map<string, Backend> = new Map()) {
@@ -39,7 +46,23 @@ export class Group {
     });
     this.balancer = createBalancer(this.algorithm, this.backends);
     this.keyOf = hashKey(cfg.hash ?? "ip");
+    const changed = (b: Backend, what: string) => {
+      this.balancer.update();
+      this.onEvent(`${this.name}: ${b.id} ${what}`);
+    };
+    this.checker = cfg.health
+      ? new ActiveChecker(() => this.backends, { ...ACTIVE_DEFAULTS, ...cfg.health }, (b, up) => changed(b, up ? "is healthy" : "failed its health check"))
+      : null;
+    this.outlier =
+      cfg.outlier === false
+        ? null
+        : new OutlierDetector(() => this.backends, { ...PASSIVE_DEFAULTS, ...cfg.outlier }, (b) =>
+            changed(b, `ejected for ${Math.round((b.ejectedUntil - Date.now()) / 1000)}s after repeated failures`),
+          );
   }
+
+  /** where health changes are reported */
+  onEvent: (msg: string) => void = () => {};
 
   pick(head: RequestHead, ip: string, exclude?: Set<Backend>): Backend | null {
     const key = this.keyOf(head, ip);

@@ -87,6 +87,7 @@ export class Proxy {
   }
 
   listen(port: number, host = "0.0.0.0"): Promise<number> {
+    for (const g of this.groups.values()) g.checker?.start();
     return new Promise((resolve, reject) => {
       this.server.once("error", reject);
       this.server.listen(port, host, () => {
@@ -107,6 +108,8 @@ export class Proxy {
         this.pool.drop(b);
       }
     }
+    for (const g of this.groups.values()) g.checker?.stop();
+    for (const g of groups.values()) g.checker?.start();
     this.router = router;
     this.groups = groups;
   }
@@ -114,6 +117,7 @@ export class Proxy {
   /** Stop accepting, let running requests finish (up to graceMs), then close. */
   async close(graceMs = 10_000): Promise<void> {
     this.closing = true;
+    for (const g of this.groups.values()) g.checker?.stop();
     const stopped = new Promise<void>((r) => this.server.close(() => r()));
     for (const c of this.clients) c.shutdown();
     const deadline = Date.now() + graceMs;
@@ -604,12 +608,14 @@ class Exchange {
     b.failures++;
     b.consecutiveFailures++;
     this.proxy.metrics.backendFailure(b);
+    this.group.outlier?.failed(b);
   }
 
   private backendSucceeded() {
     const b = this.backend!;
     b.consecutiveFailures = 0;
     b.observe(Number(process.hrtime.bigint() - this.started));
+    this.group.outlier?.succeeded(b);
   }
 
   private finish(log = true) {
