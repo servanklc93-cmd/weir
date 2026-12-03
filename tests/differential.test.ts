@@ -76,7 +76,7 @@ it(`agrees with llhttp on every message it accepts (${CASES} random inputs)`, as
     else tally.same++;
     if (ours.messages.length > theirs.messages.length) disagreements.push("llhttp refused: " + JSON.stringify(raw.toString("latin1")));
   }
-  console.log(tally, "hung:", hung.length, hung.slice(0, 5));
+  process.stderr.write(`differential: ${JSON.stringify(tally)} hung: ${hung.length}\n`);
   expect(disagreements.slice(0, 10)).toEqual([]);
   // the generator has to actually reach both sides
   expect(tally.same).toBeGreaterThan(CASES / 10);
