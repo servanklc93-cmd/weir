@@ -1,9 +1,9 @@
-// Node's own HTTP server (llhttp underneath) as a reference parser: send it
-// raw bytes and record the requests it saw.
+// Node's own HTTP server (llhttp underneath) as a reference parser: hand it
+// raw bytes and record the requests it saw. Connections are in-memory
+// streams, so a long run doesn't use up the machine's ports.
 
 import http from "node:http";
-import net from "node:net";
-import type { AddressInfo } from "node:net";
+import { Duplex } from "node:stream";
 
 export interface Seen {
   method: string;
@@ -25,10 +25,15 @@ function pairs(raw: string[]): [string, string][] {
   return out;
 }
 
+interface Record {
+  messages: Seen[];
+  error: boolean;
+}
+
 export async function startReference() {
-  const pending = new Map<number, { messages: Seen[]; error: boolean; done: () => void }>();
-  const server = http.createServer({ keepAliveTimeout: 2000 }, (req, res) => {
-    const rec = pending.get(req.socket.remotePort!);
+  const records = new WeakMap<object, Record>();
+  const server = http.createServer((req, res) => {
+    const rec = records.get(req.socket);
     let body = "";
     req.setEncoding("latin1");
     req.on("data", (d: string) => (body += d));
@@ -47,47 +52,53 @@ export async function startReference() {
     });
   });
   server.on("clientError", (_err, socket) => {
-    const rec = pending.get((socket as net.Socket).remotePort!);
+    const rec = records.get(socket);
     if (rec) rec.error = true;
     socket.destroy();
   });
-  server.on("connection", (socket) => {
-    socket.on("close", () => pending.get(socket.remotePort!)?.done());
-  });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  const port = (server.address() as AddressInfo).port;
 
   function parse(raw: Buffer): Promise<Outcome> {
     return new Promise((resolve) => {
-      const client = net.connect(port, "127.0.0.1");
-      client.on("error", () => {});
-      client.resume();
-      client.on("connect", () => {
-        const key = client.localPort!;
-        const rec = {
-          messages: [] as Seen[],
-          error: false,
-          done: () => {
-            pending.delete(key);
-            client.destroy();
-            resolve({ messages: rec.messages, error: rec.error });
-          },
-        };
-        pending.set(key, rec);
-        const timer = setTimeout(() => {
-          pending.delete(key);
-          client.destroy();
-          resolve({ messages: rec.messages, error: true, hung: true });
-        }, 250);
-        const done = rec.done;
-        rec.done = () => {
-          clearTimeout(timer);
-          done();
-        };
-        client.end(raw);
+      const rec: Record = { messages: [], error: false };
+      let settled = false;
+      const conn = new Duplex({
+        read() {},
+        write(_chunk, _enc, cb) {
+          cb();
+        },
       });
+      const finish = (hung = false) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        conn.destroy();
+        resolve({ messages: rec.messages, error: rec.error || hung, hung });
+      };
+      const timer = setTimeout(() => finish(true), 250);
+      // the server is done with the connection once it closes it; give
+      // requests that already arrived a moment to deliver their 'end'
+      const later = () => setTimeout(() => finish(), 2);
+      conn.on("finish", later);
+      conn.on("close", later);
+      conn.on("error", later);
+      records.set(conn, rec);
+      server.emit("connection", conn);
+      // drip the bytes in, so a request that completes gets its 'end'
+      // before an error further on tears the connection down
+      let at = 0;
+      const drip = () => {
+        if (settled) return;
+        if (at >= raw.length) {
+          conn.push(null);
+          return;
+        }
+        conn.push(raw.subarray(at, at + 1));
+        at += 1;
+        setImmediate(drip);
+      };
+      drip();
     });
   }
 
-  return { parse, close: () => new Promise<void>((r) => server.close(() => r())) };
+  return { parse, close: async () => void server.close() };
 }
