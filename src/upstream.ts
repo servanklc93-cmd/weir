@@ -39,7 +39,7 @@ export class UpstreamConn {
       onError: (e: ParseError) => this.listener?.onError(e),
     });
     socket.setNoDelay(true);
-    socket.on("data", (d) => {
+    socket.on("data", (d: Buffer) => {
       this.bytesSeen += d.length;
       if (!this.listener) {
         // a pooled connection that talks out of turn can't be trusted

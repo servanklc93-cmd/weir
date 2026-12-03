@@ -55,7 +55,7 @@ export function probe(b: Backend, path: string, timeout: number): Promise<boolea
     socket.on("connect", () => {
       socket.write(`GET ${path} HTTP/1.1\r\nHost: ${b.id}\r\nUser-Agent: weir-health\r\nConnection: close\r\n\r\n`);
     });
-    socket.on("data", (d) => parser.execute(d));
+    socket.on("data", (d: Buffer) => parser.execute(d));
     socket.on("error", () => done(false));
     socket.on("close", () => done(false));
   });
